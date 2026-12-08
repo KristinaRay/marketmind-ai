@@ -1,0 +1,34 @@
+# Virtualenv & packaging
+.venv/
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.hypothesis/
+
+# Secrets & local env (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# App runtime data (SQLite, logs)
+data/
+*.sqlite
+*.log
+
+# Streamlit local secrets (config.toml is committed)
+.streamlit/secrets.toml
+
+# OS
+.DS_Store
+Thumbs.db

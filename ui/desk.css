@@ -1,0 +1,138 @@
+/* Streamlit shell overrides — shared desk styles live in static/styles.css */
+
+header[data-testid="stHeader"],
+[data-testid="stToolbar"],
+[data-testid="stDecoration"],
+[data-testid="stSidebar"],
+[data-testid="stSidebarCollapsedControl"],
+footer,
+#MainMenu {
+  display: none !important;
+}
+
+[data-testid="stMain"] .block-container,
+[data-testid="stMainBlockContainer"] {
+  max-width: 1180px;
+  padding: 32px 16px 48px;
+}
+
+.stApp {
+  color: #f4efe6;
+}
+
+.top {
+  width: 100%;
+  margin: 0;
+  padding: 0 0 8px;
+}
+
+.st-key-briefing {
+  background: #1e1b16;
+  border: 1px solid #3a342c;
+  border-radius: 14px;
+  padding: 16px 16px 8px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+}
+
+.st-key-briefing h2 {
+  margin: 0 0 4px;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.st-key-briefing [data-testid="stWidgetLabel"] p,
+.st-key-briefing label,
+.st-key-briefing [data-testid="stWidgetLabel"] {
+  color: #b3a794 !important;
+  font-size: 12px !important;
+  letter-spacing: 0.04em !important;
+  text-transform: uppercase !important;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace !important;
+}
+
+.st-key-briefing input,
+.st-key-briefing textarea,
+.st-key-briefing [data-testid="stTextArea"] textarea {
+  background: #14120f !important;
+  color: #f4efe6 !important;
+  border: 1px solid #3a342c !important;
+  border-radius: 8px !important;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace !important;
+  font-size: 14px !important;
+}
+
+.st-key-briefing [data-testid="stTextArea"] textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.st-key-briefing [data-baseweb="select"] > div {
+  background: #14120f !important;
+  border-color: #3a342c !important;
+  border-radius: 8px !important;
+  color: #f4efe6 !important;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace !important;
+}
+
+.st-key-briefing .stButton > button {
+  width: 100%;
+  border-radius: 999px !important;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace !important;
+  font-size: 13px !important;
+  padding: 10px 14px !important;
+}
+
+.st-key-briefing .stSelectbox [role="group"] {
+  display: flex !important;
+  align-items: center;
+  width: 100%;
+  background: #14120f;
+  border: 1px solid #3a342c;
+  border-radius: 8px;
+}
+
+.st-key-briefing .stSelectbox input {
+  flex: 1 1 auto !important;
+  width: 1px !important;
+  min-width: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+
+.st-key-briefing .stSelectbox [role="group"] > button {
+  width: 36px !important;
+  min-width: 36px !important;
+  flex: 0 0 36px !important;
+  padding: 0 !important;
+  background: transparent !important;
+  color: #f4efe6 !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+}
+
+.st-key-briefing button[kind="primary"],
+.st-key-briefing [data-testid="stBaseButton-primary"] {
+  background: #e0a04a !important;
+  color: #1a140c !important;
+  border: 0 !important;
+}
+
+.st-key-briefing button[kind="secondary"],
+.st-key-briefing [data-testid="stBaseButton-secondary"] {
+  background: transparent !important;
+  color: #f4efe6 !important;
+  border: 1px solid #3a342c !important;
+}
+
+.st-key-briefing [data-testid="stHtml"] p,
+.form-error {
+  margin: 8px 0 0;
+}
+
+[data-testid="stHtml"] {
+  background: transparent;
+}
+
+.banner-slot:empty {
+  display: none;
+}

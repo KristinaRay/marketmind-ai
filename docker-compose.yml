@@ -1,0 +1,31 @@
+services:
+  api:
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    env_file:
+      - .env
+    environment:
+      MARKETMIND_DB: /app/data/marketmind.sqlite
+    volumes:
+      - market_data:/app/data
+    ports:
+      - "8000:8000"
+
+  ui:
+    build: .
+    command: >
+      streamlit run ui/streamlit_app.py
+      --server.port 8501
+      --server.address 0.0.0.0
+      --browser.gatherUsageStats false
+    env_file:
+      - .env
+    environment:
+      MARKETMIND_API_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      - api
+
+volumes:
+  market_data:

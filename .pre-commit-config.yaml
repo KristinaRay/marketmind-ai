@@ -1,0 +1,37 @@
+# See https://pre-commit.com for more information
+default_language_version:
+  python: python3
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^static/
+      - id: end-of-file-fixer
+        exclude: ^static/
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+        exclude: ^static/
+      - id: check-added-large-files
+        args: [--maxkb=1000]
+      - id: check-merge-conflict
+      - id: detect-private-key
+      - id: forbid-submodules
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.4
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: pytest
+        name: pytest
+        entry: bash -c 'ROOT=$(git rev-parse --show-toplevel) && cd "$ROOT" && PYTHONPATH="$ROOT" .venv/bin/python -m pytest -q'
+        language: system
+        pass_filenames: false
+        always_run: true
