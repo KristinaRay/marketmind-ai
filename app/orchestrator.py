@@ -14,7 +14,13 @@ from app.agents import DemoRunner, research_specs, synth_specs
 from app.config import Settings
 from app.dashboard import build_dashboard
 from app.demo_data import demo_buckets, demo_evidence
-from app.grounding import TIMEOUT_CAVEAT, assemble, decide_status
+from app.grounding import (
+    COMPETITOR_FALLBACK,
+    TIMEOUT_CAVEAT,
+    apply_vendor_check,
+    assemble,
+    decide_status,
+)
 from app.metrics import (
     agent_outcome,
     record_agent,
@@ -23,8 +29,9 @@ from app.metrics import (
     record_llm_usage,
     record_run_finished,
 )
+from app.nebius import NebiusClient, NebiusError, verify_vendor_names
 from app.store import Store
-from app.tools import EvidenceBus
+from app.tools import MAX_EVIDENCE, EvidenceBus
 from app.tracing import Tracer, rollup
 from app.types import AgentResult, AgentSpec, Brief, Usage, public_error
 
@@ -77,7 +84,9 @@ class RunContext:
     run_metrics_recorded: bool = False
 
 
-def _end_payload(result: AgentResult, skipped: bool = False) -> dict[str, Any]:
+def _end_payload(
+    result: AgentResult, skipped: bool = False, *, duration_ms: int = 0
+) -> dict[str, Any]:
     return {
         "ok": True if skipped else result.ok,
         "error": None if skipped else result.error,
@@ -86,7 +95,58 @@ def _end_payload(result: AgentResult, skipped: bool = False) -> dict[str, Any]:
         "input_tokens": 0 if skipped else result.usage.input_tokens,
         "output_tokens": 0 if skipped else result.usage.output_tokens,
         "cost_usd": 0 if skipped else result.usage.cost_usd,
+        "duration_ms": 0 if skipped else max(0, int(duration_ms)),
     }
+
+
+def _nebius_client(runner: Any) -> NebiusClient | None:
+    research = getattr(runner, "_research", None)
+    client = getattr(research, "_client", None)
+    return client if isinstance(client, NebiusClient) else None
+
+
+async def _check_fallback_vendors(
+    ctx: RunContext, evidence: list[dict[str, Any]], report: dict[str, Any]
+) -> Usage | None:
+    if ctx.brief.execution != "live":
+        return None
+    caveats = report.get("caveats")
+    if not isinstance(caveats, list) or COMPETITOR_FALLBACK not in caveats:
+        return None
+    client = _nebius_client(ctx.runner)
+    if client is None or not ctx.settings.nebius_api_key:
+        return None
+    rows = report.get("competitors")
+    if not isinstance(rows, list) or not rows:
+        return None
+    names = [str(row.get("name") or "") for row in rows if row.get("name")]
+    by_id = {item.get("id"): item for item in evidence if item.get("id")}
+    sources: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for row in rows:
+        for eid in row.get("evidence_ids") or []:
+            if eid in seen or eid not in by_id:
+                continue
+            seen.add(eid)
+            item = by_id[eid]
+            sources.append((str(item.get("title") or ""), str(item.get("snippet") or "")))
+    try:
+        confirmed, usage = await verify_vendor_names(
+            client, ctx.settings.nebius_research_model, sources, names
+        )
+    except NebiusError:
+        logger.error("vendor check failed")
+        return None
+    if confirmed:
+        apply_vendor_check(report, {name.casefold() for name in confirmed})
+    record_llm_usage(
+        ctx.brief.execution,
+        calls=1,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cost_usd=usage.cost_usd,
+    )
+    return usage
 
 
 def _totals(ctx: RunContext) -> tuple[Usage, int]:
@@ -179,7 +239,10 @@ async def run_agent(
             cost_usd=result.usage.cost_usd,
         )
     ctx.results[spec.name] = result
-    ctx.store.add_event(ctx.run_id, "agent_end", spec.name, _end_payload(result))
+    duration_ms = int((time.perf_counter() - t0) * 1000)
+    ctx.store.add_event(
+        ctx.run_id, "agent_end", spec.name, _end_payload(result, duration_ms=duration_ms)
+    )
     await _trace(
         ctx,
         spec.name,
@@ -199,6 +262,7 @@ async def shutdown(
 ) -> None:
     evidence = ctx.store.list_evidence(ctx.run_id)
     report = assemble(ctx.brief, evidence, ctx.results, extra_caveats=extra_caveats)
+    vendor_check = await _check_fallback_vendors(ctx, evidence, report)
     status = force_status or decide_status(ctx.results, evidence)
     if extra_caveats and status == "complete":
         status = "partial"
@@ -207,6 +271,9 @@ async def shutdown(
         status = "failed"
         error = error or SDK_MISSING
     usage, calls = _totals(ctx)
+    if vendor_check is not None:
+        usage.add(vendor_check)
+        calls += 1
     latency_ms = int((time.perf_counter() - ctx.t0) * 1000) if ctx.t0 else 0
     await _trace(ctx, "marketmind", _trace_inputs(ctx), {"ok": status != "failed"}, usage, error)
     langsmith = rollup(ctx.trace_statuses)
@@ -239,9 +306,9 @@ async def shutdown(
 
 
 async def execute(ctx: RunContext) -> None:
+    orch_t0 = time.perf_counter()
     ctx.store.add_event(ctx.run_id, "agent_start", "orchestrator", {})
     ctx.store.add_event(ctx.run_id, "plan", "orchestrator", {"steps": PLAN_STEPS})
-    ctx.store.add_event(ctx.run_id, "agent_end", "orchestrator", _end_payload(AgentResult(ok=True)))
     cwd = tempfile.mkdtemp(prefix="marketmind-")
     stage_skills(cwd)
     try:
@@ -274,11 +341,19 @@ async def execute(ctx: RunContext) -> None:
             async def on_add(item: dict[str, Any]) -> None:
                 record_evidence(str(item.get("source") or "tavily"))
                 ctx.store.add_evidence(ctx.run_id, item)
+                agent_name = str(item.get("agent") or "")
+                ctx.store.add_event(ctx.run_id, "evidence", agent_name, item)
+
+            async def on_tool(agent: str, tool: str, detail: str) -> None:
                 ctx.store.add_event(
-                    ctx.run_id, "evidence", str(item.get("agent") or "evidence"), item
+                    ctx.run_id,
+                    "tool_use",
+                    agent,
+                    {"tool": tool, "detail": detail},
                 )
 
-            bus = EvidenceBus(on_add=on_add)
+            cap = ctx.settings.max_evidence or MAX_EVIDENCE
+            bus = EvidenceBus(limit=cap, on_add=on_add, on_tool=on_tool)
             specs = research_specs(
                 ctx.brief,
                 cwd,
@@ -298,18 +373,38 @@ async def execute(ctx: RunContext) -> None:
             )
 
         evidence_now = ctx.store.list_evidence(ctx.run_id)
+        research_ok = any(name in ctx.results and ctx.results[name].ok for name in RESEARCH)
         if evidence_now:
             for spec in synth_specs(ctx.brief, evidence_now, cwd, model=ctx.settings.synth_model):
                 await run_agent(ctx, spec)
                 if ctx.brief.execution == "demo" and ctx.settings.demo_step_s:
                     await asyncio.sleep(ctx.settings.demo_step_s)
+        elif research_ok:
+            for spec in synth_specs(ctx.brief, [], cwd, model=ctx.settings.synth_model):
+                if not under_call_budget(ctx.results, ctx.brief.execution):
+                    break
+                await run_agent(ctx, spec)
+                if ctx.brief.execution == "demo" and ctx.settings.demo_step_s:
+                    await asyncio.sleep(ctx.settings.demo_step_s)
         else:
             for name in SYNTH:
+                skip_t0 = time.perf_counter()
                 ctx.store.add_event(ctx.run_id, "agent_start", name, {})
                 record_agent(name, ctx.brief.execution, "skipped", 0.0)
+                skip_ms = int((time.perf_counter() - skip_t0) * 1000)
                 ctx.store.add_event(
-                    ctx.run_id, "agent_end", name, _end_payload(AgentResult(ok=True), skipped=True)
+                    ctx.run_id,
+                    "agent_end",
+                    name,
+                    _end_payload(AgentResult(ok=True), skipped=True, duration_ms=skip_ms),
                 )
+        orch_ms = int((time.perf_counter() - orch_t0) * 1000)
+        ctx.store.add_event(
+            ctx.run_id,
+            "agent_end",
+            "orchestrator",
+            _end_payload(AgentResult(ok=True), duration_ms=orch_ms),
+        )
         await shutdown(ctx)
     finally:
         shutil.rmtree(cwd, ignore_errors=True)

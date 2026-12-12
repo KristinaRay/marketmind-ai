@@ -14,10 +14,32 @@ from app.tavily_mcp import (
     build_remote_tavily_config,
     build_remote_tavily_hooks,
 )
-from app.tools import run_extract, run_map, run_search
+from app.tools import MAX_EVIDENCE, run_extract, run_map, run_search
 from app.types import AgentResult, AgentSpec, Brief, Usage, public_error, usage_from_sdk
 
 logger = logging.getLogger("marketmind")
+
+
+async def _forward_sdk_stream(message: Any, emitter: Any) -> None:
+    if emitter is None:
+        return
+    name = type(message).__name__
+    if name == "StreamEvent":
+        event = getattr(message, "event", None)
+        if not isinstance(event, dict) or event.get("type") != "content_block_delta":
+            return
+        delta = event.get("delta")
+        if not isinstance(delta, dict):
+            return
+        if delta.get("type") == "thinking_delta":
+            await emitter.thinking_delta(str(delta.get("thinking") or ""))
+        return
+    if name != "AssistantMessage":
+        return
+    for block in getattr(message, "content", None) or []:
+        if type(block).__name__ == "ThinkingBlock":
+            await emitter.thinking_delta(str(getattr(block, "thinking", "") or ""))
+
 
 SKILL_NAME = "market-intelligence"
 RESEARCH_TURNS = 8
@@ -51,7 +73,9 @@ KIND = {
 RESEARCH_SYSTEM = (
     "Follow the market-intelligence skill. Collect evidence with tavily_search (max 2), "
     "optional tavily_map (max 1) on a found URL, and tavily_extract (max 1). "
-    "Return only claims citing evidence ids from tool output. Do not invent statistics, prices, or facts."
+    "Return only claims citing evidence ids from tool output. User-facing text must paraphrase "
+    "cited snippets only; never write ids like source7 in prose. Do not use $ or % unless that "
+    "exact figure appears in the cited snippet. Do not invent statistics, prices, or facts."
 )
 ANALYST_SYSTEM = (
     "Follow the market-intelligence skill. Identify market gaps using only the evidence in the prompt. "
@@ -150,22 +174,36 @@ STRATEGY_SCHEMA = {
 }
 
 
-def research_prompt(role: str, brief: Brief, query: str) -> str:
+def research_prompt(role: str, brief: Brief, query: str, *, agent: str = "") -> str:
     idea = brief.idea if brief.mode == "idea" and brief.idea else "none"
-    return (
-        f"Role: {role}\n"
-        f"Market (data): {brief.market}\n"
-        f"Industry (data): {brief.industry}\n"
-        f"Mode: {brief.mode}\n"
-        f"Idea (data): {idea}\n"
-        f"Search: {query}\n"
-        "Use the search text once before broadening."
-    )
+    lines = [
+        f"Role: {role}",
+        f"Market (data): {brief.market}",
+        f"Industry (data): {brief.industry}",
+        f"Mode: {brief.mode}",
+        f"Idea (data): {idea}",
+        f"Search: {query}",
+        "Use the search text once before broadening.",
+    ]
+    if agent == "competitor-intel":
+        lines.append(
+            "After tools return evidence ids, output JSON with one competitors[] row per "
+            "distinct vendor you can support from those snippets. The name field is the vendor "
+            "or product, never the article title. A comparison or alternatives page becomes one "
+            "row per vendor that page names. Do not return an empty "
+            "competitors list when tool output already listed sources. For pricing and weakness, "
+            "use qualitative snippet-backed prose (no sourceN in text): describe pricing themes "
+            "without dollar amounts when snippets lack figures; you may end with 'No specific "
+            'figures appear in the sources.\' when appropriate. Use "" only when snippets '
+            "say nothing on that field. No N/A or 'not cited'. Vendor names must not include "
+            "unsourced $ or %."
+        )
+    return "\n".join(lines) + "\n"
 
 
 def evidence_block(evidence: list[dict[str, Any]]) -> str:
     lines = []
-    for item in evidence[:12]:
+    for item in evidence[:MAX_EVIDENCE]:
         snippet = " ".join(str(item.get("snippet") or "").split())[:280]
         title = " ".join(str(item.get("title") or "").split())[:80]
         kind = str(item.get("kind") or "market")
@@ -225,7 +263,7 @@ def research_specs(
             AgentSpec(
                 name=name,
                 system=RESEARCH_SYSTEM,
-                prompt=research_prompt(role, brief, query),
+                prompt=research_prompt(role, brief, query, agent=name),
                 schema=schema,
                 model=model,
                 max_turns=RESEARCH_TURNS,
@@ -244,38 +282,69 @@ def research_specs(
     return specs
 
 
+def _synth_spec(
+    *,
+    name: str,
+    system: str,
+    schema: dict[str, Any],
+    prompt: str,
+    model: str,
+    brief: Brief,
+    evidence: list[dict[str, Any]],
+    cwd: str | None,
+) -> AgentSpec:
+    return AgentSpec(
+        name=name,
+        system=system,
+        prompt=prompt,
+        schema=schema,
+        model=model,
+        max_turns=SYNTH_TURNS,
+        max_budget_usd=SYNTH_BUDGET_USD,
+        use_tools=False,
+        brief=brief,
+        evidence=evidence,
+        cwd=cwd,
+    )
+
+
 def synth_specs(
     brief: Brief, evidence: list[dict[str, Any]], cwd: str | None, model: str = "sonnet"
 ) -> list[AgentSpec]:
     prompt = synth_prompt(brief, evidence)
-    shared = {
-        "prompt": prompt,
-        "model": model,
-        "max_turns": SYNTH_TURNS,
-        "max_budget_usd": SYNTH_BUDGET_USD,
-        "use_tools": False,
-        "brief": brief,
-        "evidence": evidence,
-        "cwd": cwd,
-    }
+    kinds = (
+        ("opportunity-analyst", ANALYST_SYSTEM, OPPORTUNITY_SCHEMA),
+        ("strategy-director", DIRECTOR_SYSTEM, STRATEGY_SCHEMA),
+    )
     return [
-        AgentSpec(
-            name="opportunity-analyst", system=ANALYST_SYSTEM, schema=OPPORTUNITY_SCHEMA, **shared
-        ),
-        AgentSpec(
-            name="strategy-director", system=DIRECTOR_SYSTEM, schema=STRATEGY_SCHEMA, **shared
-        ),
+        _synth_spec(
+            name=name,
+            system=system,
+            schema=schema,
+            prompt=prompt,
+            model=model,
+            brief=brief,
+            evidence=evidence,
+            cwd=cwd,
+        )
+        for name, system, schema in kinds
     ]
 
 
-def option_kwargs(spec: AgentSpec, *, use_remote_mcp: bool = False) -> dict[str, Any]:
+def option_kwargs(
+    spec: AgentSpec,
+    *,
+    use_remote_mcp: bool = False,
+    llm_streaming: bool = False,
+    llm_thinking: bool = False,
+) -> dict[str, Any]:
     if not spec.use_tools:
         allowed: list[str] = []
     elif use_remote_mcp:
         allowed = list(REMOTE_TOOL_NAMES)
     else:
         allowed = list(LOCAL_TOOL_NAMES)
-    return {
+    kwargs: dict[str, Any] = {
         "system_prompt": spec.system,
         "max_turns": spec.max_turns,
         "max_budget_usd": spec.max_budget_usd,
@@ -291,6 +360,11 @@ def option_kwargs(spec: AgentSpec, *, use_remote_mcp: bool = False) -> dict[str,
         "output_format": {"type": "json_schema", "schema": spec.schema},
         "env": {"CLAUDE_AGENT_SDK_CLIENT_APP": "marketmind"},
     }
+    if llm_streaming:
+        kwargs["include_partial_messages"] = True
+    if llm_thinking:
+        kwargs["thinking"] = {"type": "adaptive"}
+    return kwargs
 
 
 def build_sdk_server(spec: AgentSpec) -> Any:
@@ -371,7 +445,12 @@ class SdkAgentRunner:
         *,
         use_remote_mcp: bool,
     ) -> tuple[AgentResult, RemoteMcpTracker | None]:
-        kwargs = option_kwargs(spec, use_remote_mcp=use_remote_mcp)
+        kwargs = option_kwargs(
+            spec,
+            use_remote_mcp=use_remote_mcp,
+            llm_streaming=spec.llm_streaming,
+            llm_thinking=spec.llm_thinking,
+        )
         tracker: RemoteMcpTracker | None = None
         if spec.use_tools:
             if use_remote_mcp:
@@ -394,6 +473,7 @@ class SdkAgentRunner:
         cost: Any = None
         try:
             async for message in query(prompt=spec.prompt, options=options):
+                await _forward_sdk_stream(message, spec.stream_emitter)
                 msg_subtype = getattr(message, "subtype", None)
                 if msg_subtype == "init" and tracker is not None:
                     data = getattr(message, "data", None)

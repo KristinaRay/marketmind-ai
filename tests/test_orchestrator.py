@@ -13,17 +13,23 @@ from app.tracing import Tracer
 from app.types import AgentResult, Brief, Usage
 
 
-def settings(**kwargs) -> Settings:
-    data = {
-        "db_path": ":memory:",
-        "demo_step_s": 0,
-        "trace_timeout_s": 1.5,
-        "agent_timeout_s": 2,
-        "research_agent_timeout_s": 2,
-        "run_timeout_s": 5,
-    }
-    data.update(kwargs)
-    return Settings(**data)
+def settings(
+    *,
+    db_path: str = ":memory:",
+    demo_step_s: float = 0,
+    trace_timeout_s: float = 1.5,
+    agent_timeout_s: float = 2,
+    research_agent_timeout_s: float = 2,
+    run_timeout_s: float = 5,
+) -> Settings:
+    return Settings(
+        db_path=db_path,
+        demo_step_s=demo_step_s,
+        trace_timeout_s=trace_timeout_s,
+        agent_timeout_s=agent_timeout_s,
+        research_agent_timeout_s=research_agent_timeout_s,
+        run_timeout_s=run_timeout_s,
+    )
 
 
 def make_ctx(execution="demo", market="Harbor City", runner=None, tracer=None, **setting_overrides):
@@ -65,14 +71,19 @@ async def test_demo_run_orders_agents_and_skips_the_model():
     ends = [
         event["agent"] for event in store.events_after(run_id, 0) if event["kind"] == "agent_end"
     ]
-    assert ends == [
+    assert set(ends) == {
         "orchestrator",
         "market-research",
         "competitor-intel",
         "customer-intel",
         "opportunity-analyst",
         "strategy-director",
-    ]
+    }
+    assert ends[-1] == "orchestrator"
+    for event in store.events_after(run_id, 0):
+        if event["kind"] != "agent_end":
+            continue
+        assert "duration_ms" in (event.get("payload") or {})
     assert snap["status"] == "complete"
     assert snap["usage"]["llm_calls"] == 0
     assert snap["usage"]["langsmith"] == "skipped"
@@ -110,6 +121,54 @@ async def test_partial_failure_keeps_sibling_findings():
     assert snap["status"] == "partial"
     assert snap["report"]["overview"]
     assert any("Customer intelligence" in note for note in snap["report"]["caveats"])
+
+
+@pytest.mark.asyncio
+async def test_research_without_evidence_still_runs_synthesis():
+    class Scripted:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        async def run(self, spec):
+            self.calls.append(spec.name)
+            if spec.name == "market-research":
+                return AgentResult(
+                    ok=True,
+                    output={
+                        "findings": [
+                            {
+                                "claim": "Office districts want predictable lunch drops.",
+                                "evidence_ids": ["source-ghost"],
+                            }
+                        ]
+                    },
+                    llm_call=True,
+                    usage=Usage(3, 2, 0.01),
+                )
+            if spec.name == "competitor-intel":
+                return AgentResult(
+                    ok=True, output={"competitors": []}, llm_call=True, usage=Usage(1, 1, 0.01)
+                )
+            if spec.name == "customer-intel":
+                return AgentResult(
+                    ok=True, output={"pain_points": []}, llm_call=True, usage=Usage(1, 1, 0.01)
+                )
+            return AgentResult(
+                ok=True,
+                output=demo_payload(spec.name, spec.brief, []),
+                llm_call=True,
+                usage=Usage(3, 2, 0.01),
+            )
+
+    scripted = Scripted()
+    store, run_id, ctx = make_ctx(execution="live", runner=scripted)
+    await guarded(ctx)
+    snap = store.snapshot(run_id)
+    assert snap["status"] == "complete"
+    assert "opportunity-analyst" in scripted.calls
+    assert "strategy-director" in scripted.calls
+    assert snap["report"]["overview"]
+    assert snap["report"]["overview"][0]["unverified"] is True
 
 
 @pytest.mark.asyncio

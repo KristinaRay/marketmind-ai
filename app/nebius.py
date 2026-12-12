@@ -7,13 +7,14 @@ from typing import Any
 
 import httpx
 
-from app.agents import KIND, SdkAgentRunner
+from app.agents import KIND, SdkAgentRunner, evidence_block
+from app.config import DEFAULT_NEBIUS_MODEL
 from app.tools import run_extract, run_map, run_search
 from app.types import AgentResult, AgentSpec, Usage
 
 logger = logging.getLogger("marketmind")
 
-DEFAULT_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast"
+DEFAULT_MODEL = DEFAULT_NEBIUS_MODEL
 # Published Token Factory rates for the default research model, USD per token.
 _INPUT_USD = 0.1 / 1_000_000
 _OUTPUT_USD = 0.3 / 1_000_000
@@ -96,6 +97,85 @@ def _arguments(raw: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _confirmed_vendors(parsed: dict[str, Any], candidates: list[str]) -> list[str]:
+    raw = parsed.get("vendors")
+    if not isinstance(raw, list):
+        return []
+    allowed = {name.casefold(): name for name in candidates}
+    kept: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        match = allowed.get(item.casefold())
+        if match and match not in kept:
+            kept.append(match)
+    return kept
+
+
+async def verify_vendor_names(
+    client: NebiusClient,
+    model: str,
+    sources: list[tuple[str, str]],
+    candidates: list[str],
+) -> tuple[list[str] | None, Usage]:
+    """Ask the model which candidate names are vendors in the sources.
+
+    Returns (None, usage) when the reply is not usable. An empty list means the
+    model accepted none of the candidates.
+    """
+    usage = Usage()
+    if not candidates or not sources:
+        return None, usage
+    source_text = "\n\n".join(
+        f"Title: {title}\nText: {snippet[:500]}" for title, snippet in sources[:8]
+    )
+    names = "\n".join(f"- {name}" for name in candidates)
+    payload: dict[str, Any] = {
+        "model": model,
+        "temperature": 0,
+        "max_tokens": 400,
+        "chat_template_kwargs": {"thinking": False},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You check competitor names against source text. "
+                    "Keep a name only when the text presents that exact organization or product. "
+                    "Drop article titles, section labels, and descriptions. "
+                    'Return JSON {"vendors": ["..."]} using only the given names.'
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"Names:\n{names}\n\nSources:\n{source_text}",
+            },
+        ],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "vendor_check",
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "vendors": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["vendors"],
+                },
+                "strict": False,
+            },
+        },
+    }
+    data = await client.complete(payload)
+    _add_usage(usage, data, model)
+    choice = (data.get("choices") or [{}])[0]
+    message = choice.get("message") if isinstance(choice, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    parsed = _json_object(str(content or ""))
+    if parsed is None:
+        return None, usage
+    return _confirmed_vendors(parsed, candidates), usage
+
+
 def _json_object(text: str) -> dict[str, Any] | None:
     raw = (text or "").strip()
     if raw.startswith("```"):
@@ -113,7 +193,8 @@ def _json_object(text: str) -> dict[str, Any] | None:
 
 
 def _add_usage(usage: Usage, payload: dict[str, Any], model: str) -> None:
-    row = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+    usage_block = payload.get("usage")
+    row: dict[str, Any] = usage_block if isinstance(usage_block, dict) else {}
     incoming = _int(row.get("prompt_tokens"))
     outgoing = _int(row.get("completion_tokens"))
     usage.input_tokens += incoming
@@ -162,6 +243,36 @@ class NebiusClient:
         raise last
 
 
+def _collected_for_spec(spec: AgentSpec) -> list[dict[str, Any]]:
+    if spec.bus is None:
+        return []
+    kind = KIND.get(spec.name, "market")
+    return [item for item in spec.bus.items if item.get("kind") == kind]
+
+
+def _competitor_json_empty(parsed: dict[str, Any]) -> bool:
+    competitors = parsed.get("competitors")
+    return not isinstance(competitors, list) or len(competitors) == 0
+
+
+def _final_max_tokens(spec: AgentSpec) -> int:
+    if spec.name == "competitor-intel":
+        return 1400
+    return 900
+
+
+def _normalize_output(spec_name: str, parsed: dict[str, Any]) -> dict[str, Any]:
+    if spec_name == "competitor-intel" and not isinstance(parsed.get("competitors"), list):
+        for key in ("Competitors", "competitor_list", "items"):
+            candidate = parsed.get(key)
+            if isinstance(candidate, list):
+                parsed["competitors"] = candidate
+                break
+        if not isinstance(parsed.get("competitors"), list):
+            parsed["competitors"] = []
+    return parsed
+
+
 class NebiusResearchRunner:
     def __init__(self, client: NebiusClient) -> None:
         self._client = client
@@ -175,11 +286,23 @@ class NebiusResearchRunner:
         try:
             for turn in range(max(1, spec.max_turns)):
                 final = turn == spec.max_turns - 1
+                collected = _collected_for_spec(spec) if final else []
+                if final and collected:
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Return JSON for your role using only these evidence ids. "
+                                "Do not return an empty list when they support entries:\n"
+                                f"{evidence_block(collected)}"
+                            ),
+                        }
+                    )
                 payload: dict[str, Any] = {
                     "model": spec.model,
                     "messages": messages,
                     "temperature": 0.2,
-                    "max_tokens": 900,
+                    "max_tokens": _final_max_tokens(spec) if final else 900,
                     # DeepSeek counts hidden reasoning against max_tokens. Once that
                     # budget is gone, content is empty and there is no JSON to parse.
                     "chat_template_kwargs": {"thinking": False},
@@ -220,6 +343,57 @@ class NebiusResearchRunner:
                     continue
                 parsed = _json_object(str(message.get("content") or ""))
                 if parsed is not None:
+                    if isinstance(parsed, dict):
+                        parsed = _normalize_output(spec.name, parsed)
+                        if (
+                            final
+                            and spec.name == "competitor-intel"
+                            and _competitor_json_empty(parsed)
+                            and collected
+                        ):
+                            retry_messages = list(messages)
+                            retry_messages.append(
+                                {
+                                    "role": "user",
+                                    "content": (
+                                        "Your JSON had competitors: []. Populate competitors "
+                                        "with one object per distinct vendor supported below. "
+                                        "name is the vendor, not the article title. "
+                                        "Each object needs name and evidence_ids from this list:\n"
+                                        f"{evidence_block(collected)}"
+                                    ),
+                                }
+                            )
+                            retry_payload: dict[str, Any] = {
+                                "model": spec.model,
+                                "messages": retry_messages,
+                                "temperature": 0.1,
+                                "max_tokens": _final_max_tokens(spec),
+                                "chat_template_kwargs": {"thinking": False},
+                                "tool_choice": "none",
+                                "response_format": {
+                                    "type": "json_schema",
+                                    "json_schema": {
+                                        "name": "specialist",
+                                        "schema": spec.schema,
+                                        "strict": False,
+                                    },
+                                },
+                            }
+                            retry_data = await self._client.complete(retry_payload)
+                            _add_usage(usage, retry_data, spec.model)
+                            retry_choice = (retry_data.get("choices") or [{}])[0]
+                            retry_message = (
+                                retry_choice.get("message")
+                                if isinstance(retry_choice, dict)
+                                else None
+                            )
+                            retry_content = ""
+                            if isinstance(retry_message, dict):
+                                retry_content = str(retry_message.get("content") or "")
+                            retry_parsed = _json_object(retry_content)
+                            if isinstance(retry_parsed, dict):
+                                parsed = _normalize_output(spec.name, retry_parsed)
                     return AgentResult(ok=True, output=parsed, usage=usage, llm_call=True)
                 if final:
                     logger.error(
@@ -241,7 +415,8 @@ class NebiusResearchRunner:
 async def _tool_message(spec: AgentSpec, call: Any) -> dict[str, str]:
     if not isinstance(call, dict):
         return {"role": "tool", "tool_call_id": "call", "content": "tool call was empty"}
-    function = call.get("function") if isinstance(call.get("function"), dict) else {}
+    function_obj = call.get("function")
+    function: dict[str, Any] = function_obj if isinstance(function_obj, dict) else {}
     name = str(function.get("name") or "")
     args = _arguments(function.get("arguments"))
     call_id = str(call.get("id") or "call")

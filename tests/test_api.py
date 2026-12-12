@@ -21,7 +21,7 @@ def make_settings(**kwargs) -> Settings:
         "langsmith_tracing": False,
     }
     data.update(kwargs)
-    return Settings(**data)
+    return Settings(**data)  # type: ignore[arg-type]
 
 
 @pytest.fixture
@@ -67,7 +67,33 @@ async def test_health_and_validation(api):
     )
     assert missing.status_code == 422
     assert (await client.get("/api/runs/missing")).status_code == 404
+    bad_limit = await client.get("/api/runs", params={"limit": 0})
+    assert bad_limit.status_code == 422
     assert len(app.state.tasks) == 0
+
+
+@pytest.mark.asyncio
+async def test_list_runs_returns_recent_briefings(api):
+    client, app = api
+    base = {
+        "industry": "cloud AI infrastructure",
+        "mode": "idea",
+        "execution": "demo",
+        "idea": "a desk",
+    }
+    _, first = await post_and_wait(client, app, {**base, "market": "Harbor"})
+    _, second = await post_and_wait(client, app, {**base, "market": "Cedar"})
+    listed = await client.get("/api/runs", params={"limit": 10})
+    assert listed.status_code == 200
+    runs = listed.json()["runs"]
+    assert len(runs) >= 2
+    ids = [row["id"] for row in runs]
+    assert first in ids and second in ids
+    assert ids.index(second) < ids.index(first)
+    cedar = next(row for row in runs if row["id"] == second)
+    assert cedar["market"] == "Cedar"
+    assert "created_at" in runs[0]
+    assert "report_json" not in runs[0]
 
 
 @pytest.mark.asyncio
@@ -89,7 +115,7 @@ async def test_live_without_keys_is_refused(api):
 
 
 @pytest.mark.asyncio
-async def test_default_sample_and_event_replay(api):
+async def test_default_brief_demo_run_and_event_replay(api):
     client, app = api
     response, run_id = await post_and_wait(
         client,
@@ -218,7 +244,7 @@ def test_dashboard_uses_text_nodes():
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert "innerHTML" not in js
     assert "noopener noreferrer" in js
-    assert "Run sample briefing" in html
+    assert 'id="sample"' not in html
     assert 'value="live"' in html or "selected>Live web" in html
     assert 'value="UAE"' in html
     assert "Nebius competitors in the UAE" in html

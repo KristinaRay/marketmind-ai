@@ -20,7 +20,7 @@ from app.metrics import (
 )
 from app.nebius import NebiusClient, NebiusResearchRunner, SplitRunner
 from app.orchestrator import RunContext, guarded
-from app.store import Store
+from app.store import open_store
 from app.tavily import TavilyClient
 from app.tracing import build_tracer
 from app.types import Brief
@@ -98,9 +98,9 @@ def create_app(
     searcher: object | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
-    if settings.db_path != ":memory:":
+    if not settings.database_url and settings.db_path != ":memory:":
         Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
-    store = Store(settings.db_path)
+    store = open_store(db_path=settings.db_path, database_url=settings.database_url)
     app = FastAPI(title="MarketMind")
     app.add_middleware(PrometheusMiddleware)
     app.state.settings = settings
@@ -150,6 +150,12 @@ def create_app(
         record_run_started(body.mode, body.execution)
         app.state.tasks[run_id] = asyncio.create_task(guarded(ctx))
         return {"id": run_id, "status": "running"}
+
+    @app.get("/api/runs")
+    def list_runs(limit: int = 40) -> dict[str, list[dict]]:
+        if limit < 1 or limit > 100:
+            raise HTTPException(status_code=422, detail="limit must be between 1 and 100")
+        return {"runs": store.list_runs(limit=limit)}
 
     @app.get("/api/runs/{run_id}")
     def get_run(run_id: str) -> dict:

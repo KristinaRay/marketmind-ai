@@ -1,28 +1,45 @@
 ---
 name: market-intelligence
-description: Use when conducting grounded market research, competitor or customer analysis, opportunity scoring, or strategy synthesis with Tavily search/map/extract tools and evidence citations.
+description: Use when conducting grounded market research, competitor or customer analysis, opportunity scoring, or strategy synthesis with Tavily search, map, and extract tools and evidence citations.
 ---
 
-# Market Intelligence
+# Market intelligence
 
-## Research Workflow
+## Tools (per research specialist)
 
-1. Start with `tavily_search` using the brief's target query before broadening (max 2 searches per specialist).
-2. If search returns a high-value vendor or official site whose `/pricing`, `/product`, or `/docs` URL was not in the snippet, run `tavily_map` (max 1) on that discovered URL.
-3. Run `tavily_extract` (max 1) on the single highest-signal URL returned by `tavily_search` or `tavily_map`.
+1. `tavily_search` — start with the brief query; broaden only if needed (**max 2**).
+2. `tavily_map` — optional on a vendor URL when pricing/product/docs paths are missing (**max 1**).
+3. `tavily_extract` — on the single best URL from search or map (**max 1**).
 
-## Grounding & Citation Rules
+Return **structured JSON for your role** (see below). The host supplies the schema; do not invent extra keys.
 
-- Every finding, competitor attribute, pain point, opportunity, and strategy item MUST cite one or more `source1..source12` evidence IDs returned in tool output or prompt evidence.
-- Never invent statistics, market sizes, shares, pricing, or company facts.
-- Never include a `$` amount or `%` figure unless that exact number appears in the cited evidence snippets.
-- If evidence is thin, omit unsupported claims or return an empty list rather than guessing.
+## Evidence rules
 
-## Synthesis Discipline
+- Cite only tool-assigned ids (`source1`, `source2`, …) in JSON `evidence_ids`. **Never** write `sourceN` in user-facing text.
+- Paraphrase cited snippets; do not add facts, market size, share, or dollar/% figures unless the **same digits** appear in the cited snippet.
+- Prefer keeping supported detail; drop **unsupported clauses**, not whole rows, when a field mixes good and bad claims.
+- Empty role output (`[]`) only when tools returned **no** usable ids for that specialist.
 
-- **Opportunity Analyst:** For each opportunity, cite every distinct supporting evidence ID across pillars and write one concise, grounded `summary` sentence covering:
-  - buyer demand, spend, or regulatory pull in cited `[market]` evidence,
-  - explicit customer complaints or unmet needs in cited `[customer]` evidence, and
-  - incumbent weaknesses, pricing friction, or missing features in cited `[competitor]` evidence.
-  - Omit any dimension not backed by cited evidence rather than guessing.
-- **Strategy Director:** Recommend one concrete product, clearly defined target customers, and up to three MVP steps tied to cited evidence. Add concrete challenges that call out thin, single-source, or risky assumptions.
+## Role outputs (what the desk expects)
+
+**Market research** — `findings[]`: `{ "claim", "evidence_ids" }`
+
+**Competitor intel** — `competitors[]`: `{ "name", "positioning", "pricing", "weakness", "evidence_ids" }`
+- One row per vendor the snippets name. `name` is that vendor, never the article title. A comparison or alternatives page becomes one row per vendor it names.
+- **`pricing`:** qualitative themes when supported; end with *No specific figures appear in the sources.* when pricing is discussed but unnumbered; `""` if silent.
+- **`weakness`:** documented limitations only; `""` if silent. No "N/A" or "not cited".
+
+**Customer intel** — `pain_points[]`: `{ "summary", "evidence_ids" }`
+- Explicit complaints and unmet needs; do not generalize one anecdote into a market-wide claim.
+
+**Opportunity analyst** — `opportunities[]`: `{ "title", "segment", "summary", "evidence_ids" }`
+- One grounded **summary** sentence: demand (market), pain (customer), and/or gap (competitor) — only dimensions backed by cited ids. Empty list if nothing is supportable.
+
+**Strategy director** — `{ "product", "customers", "mvp" (≤3 steps), "challenges", "evidence_ids" }`
+- One concrete product and target customers tied to evidence; challenges must flag thin or single-source assumptions.
+
+## Quality bar
+
+- Distinguish vendor marketing from independent sources when snippets allow.
+- Do not treat missing copy as proof a capability does not exist.
+- If competitor output is empty but competitor-kind evidence exists, re-read snippets and populate `competitors[]` before finishing.

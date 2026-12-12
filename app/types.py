@@ -83,6 +83,9 @@ class AgentSpec:
     tavily_api_key: str = ""
     tavily_mcp_mode: str = "remote"
     tavily_mcp_url: str = "https://mcp.tavily.com/mcp/"
+    llm_streaming: bool = False
+    llm_thinking: bool = False
+    stream_emitter: Any = None
 
 
 @dataclass

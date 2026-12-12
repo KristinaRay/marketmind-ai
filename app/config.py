@@ -5,9 +5,47 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
-_DEFAULT_ANTHROPIC_RESEARCH_MODEL = "claude-haiku-5-5"
-_DEFAULT_ANTHROPIC_SYNTH_MODEL = "claude-sonnet-5-5"
-_DEFAULT_NEBIUS_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast"
+
+# Defaults — single source of truth; mirror uncommented values in .env.example.
+DEFAULT_ANTHROPIC_RESEARCH_MODEL = "claude-haiku-5-5"
+DEFAULT_ANTHROPIC_SYNTH_MODEL = "claude-sonnet-5-5"
+DEFAULT_NEBIUS_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast"
+DEFAULT_NEBIUS_BASE_URL = "https://api.tokenfactory.nebius.com/v1/"
+DEFAULT_TAVILY_MCP_URL = "https://mcp.tavily.com/mcp/"
+DEFAULT_TAVILY_MCP_MODE = "remote"
+DEFAULT_LANGSMITH_PROJECT = "marketmind"
+DEFAULT_DB_PATH = "data/marketmind.sqlite"
+DEFAULT_AGENT_TIMEOUT_S = 120.0
+DEFAULT_RESEARCH_AGENT_TIMEOUT_S = 180.0
+DEFAULT_MARKET_RESEARCH_TIMEOUT_S = 240.0
+DEFAULT_RUN_TIMEOUT_S = 420.0
+DEFAULT_MAX_EVIDENCE = 24
+
+# Env vars read by Settings.from_env (secrets may be empty in .env.example).
+SETTINGS_ENV_KEYS: tuple[str, ...] = (
+    "ANTHROPIC_API_KEY",
+    "TAVILY_API_KEY",
+    "ANTHROPIC_RESEARCH_MODEL",
+    "ANTHROPIC_SYNTH_MODEL",
+    "MARKETMIND_LLM_STREAMING",
+    "MARKETMIND_LLM_THINKING",
+    "MARKETMIND_USE_NEBIUS_RESEARCH",
+    "NEBIUS_API_KEY",
+    "NEBIUS_BASE_URL",
+    "NEBIUS_RESEARCH_MODEL",
+    "MARKETMIND_TAVILY_MCP_MODE",
+    "TAVILY_MCP_URL",
+    "LANGSMITH_API_KEY",
+    "LANGSMITH_PROJECT",
+    "LANGSMITH_TRACING",
+    "MARKETMIND_DB",
+    "MARKETMIND_DATABASE_URL",
+    "MARKETMIND_AGENT_TIMEOUT_S",
+    "MARKETMIND_RESEARCH_AGENT_TIMEOUT_S",
+    "MARKETMIND_MARKET_RESEARCH_TIMEOUT_S",
+    "MARKETMIND_RUN_TIMEOUT_S",
+    "MARKETMIND_MAX_EVIDENCE",
+)
 
 
 def project_env_file() -> Path:
@@ -45,6 +83,16 @@ def _timeout_s(name: str, default: float) -> float:
         return default
 
 
+def _max_evidence(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(1, min(48, int(raw)))
+    except ValueError:
+        return default
+
+
 def load_env_file(path: str | Path) -> None:
     file = Path(path)
     if not file.is_file():
@@ -60,26 +108,30 @@ def load_env_file(path: str | Path) -> None:
 @dataclass
 class Settings:
     anthropic_api_key: str = ""
-    research_model: str = _DEFAULT_ANTHROPIC_RESEARCH_MODEL
-    synth_model: str = _DEFAULT_ANTHROPIC_SYNTH_MODEL
+    research_model: str = DEFAULT_ANTHROPIC_RESEARCH_MODEL
+    synth_model: str = DEFAULT_ANTHROPIC_SYNTH_MODEL
     nebius_api_key: str = ""
-    nebius_base_url: str = "https://api.tokenfactory.nebius.com/v1/"
-    nebius_research_model: str = _DEFAULT_NEBIUS_MODEL
+    nebius_base_url: str = DEFAULT_NEBIUS_BASE_URL
+    nebius_research_model: str = DEFAULT_NEBIUS_MODEL
     nebius_research: bool = False
     tavily_api_key: str = ""
-    tavily_mcp_mode: str = "remote"
-    tavily_mcp_url: str = "https://mcp.tavily.com/mcp/"
+    tavily_mcp_mode: str = DEFAULT_TAVILY_MCP_MODE
+    tavily_mcp_url: str = DEFAULT_TAVILY_MCP_URL
     langsmith_api_key: str = ""
-    langsmith_project: str = "marketmind"
+    langsmith_project: str = DEFAULT_LANGSMITH_PROJECT
     langsmith_tracing: bool = False
-    db_path: str = "data/marketmind.sqlite"
-    agent_timeout_s: float = 120
-    research_agent_timeout_s: float = 180
-    market_research_timeout_s: float = 240
-    run_timeout_s: float = 420
+    db_path: str = DEFAULT_DB_PATH
+    database_url: str = ""
+    agent_timeout_s: float = DEFAULT_AGENT_TIMEOUT_S
+    research_agent_timeout_s: float = DEFAULT_RESEARCH_AGENT_TIMEOUT_S
+    market_research_timeout_s: float = DEFAULT_MARKET_RESEARCH_TIMEOUT_S
+    run_timeout_s: float = DEFAULT_RUN_TIMEOUT_S
+    max_evidence: int = DEFAULT_MAX_EVIDENCE
     demo_step_s: float = 0.35
     trace_timeout_s: float = 1.5
     public_error: str = "The run stopped before it could finish."
+    llm_streaming: bool = False
+    llm_thinking: bool = False
 
     def specialist_model(self) -> str:
         if self.nebius_research:
@@ -97,29 +149,37 @@ class Settings:
             tracing = tracing_raw.lower() in {"1", "true", "yes"}
         else:
             tracing = bool(langsmith_key)
+        mode_raw = (
+            os.environ.get("MARKETMIND_TAVILY_MCP_MODE", DEFAULT_TAVILY_MCP_MODE).strip().lower()
+        )
         return cls(
             anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
-            research_model=_model("ANTHROPIC_RESEARCH_MODEL", _DEFAULT_ANTHROPIC_RESEARCH_MODEL),
-            synth_model=_model("ANTHROPIC_SYNTH_MODEL", _DEFAULT_ANTHROPIC_SYNTH_MODEL),
+            research_model=_model("ANTHROPIC_RESEARCH_MODEL", DEFAULT_ANTHROPIC_RESEARCH_MODEL),
+            synth_model=_model("ANTHROPIC_SYNTH_MODEL", DEFAULT_ANTHROPIC_SYNTH_MODEL),
             nebius_api_key=os.environ.get("NEBIUS_API_KEY", "").strip(),
-            nebius_base_url=_model("NEBIUS_BASE_URL", "https://api.tokenfactory.nebius.com/v1/"),
-            nebius_research_model=_model("NEBIUS_RESEARCH_MODEL", _DEFAULT_NEBIUS_MODEL),
+            nebius_base_url=_model("NEBIUS_BASE_URL", DEFAULT_NEBIUS_BASE_URL),
+            nebius_research_model=_model("NEBIUS_RESEARCH_MODEL", DEFAULT_NEBIUS_MODEL),
             nebius_research=_env_bool("MARKETMIND_USE_NEBIUS_RESEARCH", False)
             and bool(os.environ.get("NEBIUS_API_KEY", "").strip()),
             tavily_api_key=os.environ.get("TAVILY_API_KEY", ""),
-            tavily_mcp_mode=(
-                os.environ.get("MARKETMIND_TAVILY_MCP_MODE", "remote").strip().lower()
-                if os.environ.get("MARKETMIND_TAVILY_MCP_MODE", "").strip().lower()
-                in {"remote", "local"}
-                else "remote"
-            ),
-            tavily_mcp_url=_model("TAVILY_MCP_URL", "https://mcp.tavily.com/mcp/"),
+            tavily_mcp_mode=mode_raw
+            if mode_raw in {"remote", "local"}
+            else DEFAULT_TAVILY_MCP_MODE,
+            tavily_mcp_url=_model("TAVILY_MCP_URL", DEFAULT_TAVILY_MCP_URL),
             langsmith_api_key=langsmith_key,
-            langsmith_project=os.environ.get("LANGSMITH_PROJECT", "marketmind"),
+            langsmith_project=_model("LANGSMITH_PROJECT", DEFAULT_LANGSMITH_PROJECT),
             langsmith_tracing=tracing,
-            db_path=os.environ.get("MARKETMIND_DB", "data/marketmind.sqlite"),
-            agent_timeout_s=_timeout_s("MARKETMIND_AGENT_TIMEOUT_S", 120),
-            research_agent_timeout_s=_timeout_s("MARKETMIND_RESEARCH_AGENT_TIMEOUT_S", 180),
-            market_research_timeout_s=_timeout_s("MARKETMIND_MARKET_RESEARCH_TIMEOUT_S", 240),
-            run_timeout_s=_timeout_s("MARKETMIND_RUN_TIMEOUT_S", 420),
+            db_path=_model("MARKETMIND_DB", DEFAULT_DB_PATH),
+            database_url=os.environ.get("MARKETMIND_DATABASE_URL", "").strip(),
+            agent_timeout_s=_timeout_s("MARKETMIND_AGENT_TIMEOUT_S", DEFAULT_AGENT_TIMEOUT_S),
+            research_agent_timeout_s=_timeout_s(
+                "MARKETMIND_RESEARCH_AGENT_TIMEOUT_S", DEFAULT_RESEARCH_AGENT_TIMEOUT_S
+            ),
+            market_research_timeout_s=_timeout_s(
+                "MARKETMIND_MARKET_RESEARCH_TIMEOUT_S", DEFAULT_MARKET_RESEARCH_TIMEOUT_S
+            ),
+            run_timeout_s=_timeout_s("MARKETMIND_RUN_TIMEOUT_S", DEFAULT_RUN_TIMEOUT_S),
+            max_evidence=_max_evidence("MARKETMIND_MAX_EVIDENCE", DEFAULT_MAX_EVIDENCE),
+            llm_streaming=_env_bool("MARKETMIND_LLM_STREAMING", False),
+            llm_thinking=_env_bool("MARKETMIND_LLM_THINKING", False),
         )

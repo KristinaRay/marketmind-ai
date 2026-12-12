@@ -65,10 +65,11 @@ class TavilyClient:
     async def map(
         self, url: str, instructions: str = "", max_depth: int = 1, limit: int = 6
     ) -> list[str]:
+        cap = max(1, min(10, int(limit)))
         payload: dict[str, object] = {
             "url": url,
             "max_depth": max(1, min(2, int(max_depth))),
-            "limit": max(1, min(10, int(limit))),
+            "limit": cap,
         }
         cleaned_instructions = " ".join(str(instructions or "").split())[:200]
         if cleaned_instructions:
@@ -79,7 +80,7 @@ class TavilyClient:
             value = str(row or "").strip()
             if (value.startswith(("https://", "http://"))) and value not in urls:
                 urls.append(value[:300])
-            if len(urls) >= payload["limit"]:
+            if len(urls) >= cap:
                 break
         return urls
 

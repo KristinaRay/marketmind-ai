@@ -9,7 +9,7 @@ MAX_EXTRACTS = 1
 MAX_MAPS = 1
 MAX_RESULTS = 3
 MAX_MAP_URLS = 6
-MAX_EVIDENCE = 12
+MAX_EVIDENCE = 24
 
 
 class CapReached:
@@ -19,6 +19,7 @@ class CapReached:
 CAP_REACHED = CapReached()
 
 OnAdd = Callable[[dict[str, Any]], Awaitable[None]]
+OnTool = Callable[[str, str, str], Awaitable[None]]
 
 
 def safe_url(url: str) -> str:
@@ -29,7 +30,12 @@ def safe_url(url: str) -> str:
 
 
 class EvidenceBus:
-    def __init__(self, limit: int = MAX_EVIDENCE, on_add: OnAdd | None = None) -> None:
+    def __init__(
+        self,
+        limit: int = MAX_EVIDENCE,
+        on_add: OnAdd | None = None,
+        on_tool: OnTool | None = None,
+    ) -> None:
         self.limit = limit
         self.items: list[dict[str, Any]] = []
         self._searches: dict[str, int] = {}
@@ -38,7 +44,12 @@ class EvidenceBus:
         self._known_urls: set[str] = set()
         self._agent_items: dict[str, int] = {}
         self._on_add = on_add
+        self._on_tool = on_tool
         self._lock = asyncio.Lock()
+
+    async def emit_tool(self, agent: str, tool: str, detail: str) -> None:
+        if self._on_tool:
+            await self._on_tool(agent, tool, detail)
 
     async def try_search(self, agent: str) -> bool:
         async with self._lock:
@@ -167,6 +178,7 @@ async def run_search(
         return _err("query is empty")
     if not await bus.try_search(agent):
         return _err("search budget reached")
+    await bus.emit_tool(agent, "tavily_search", text)
     try:
         hits = await searcher.search(text, limit=MAX_RESULTS)
     except Exception as exc:
@@ -180,7 +192,7 @@ async def run_search(
         if item is CAP_REACHED:
             lines.append("evidence cap reached")
             break
-        if item is None:
+        if not isinstance(item, dict):
             continue
         lines.append(f"{item['id']} | {item['title']} | {item['url']} | {item['snippet']}")
     return _ok("\n".join(lines) or "no results")
@@ -198,6 +210,7 @@ async def run_map(
         return _err("map only works on a URL already returned by search")
     if not await bus.try_map(agent):
         return _err("map budget reached")
+    await bus.emit_tool(agent, "tavily_map", target)
     try:
         raw_urls = await searcher.map(
             target,
@@ -226,6 +239,7 @@ async def run_extract(
         return _err("extract only works on a URL already returned by search or map")
     if not await bus.try_extract(agent):
         return _err("extract budget reached")
+    await bus.emit_tool(agent, "tavily_extract", target)
     try:
         text = await searcher.extract(target)
     except Exception as exc:
@@ -234,6 +248,6 @@ async def run_extract(
     item = await bus.enrich_or_add(target, text, kind, agent)
     if item is CAP_REACHED:
         return _ok("evidence cap reached")
-    if item is None:
+    if not isinstance(item, dict):
         return _ok("no page text")
     return _ok(f"{item['id']} | {item['snippet']}")

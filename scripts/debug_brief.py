@@ -14,9 +14,10 @@ if str(ROOT) not in sys.path:
 
 from app.config import Settings  # noqa: E402
 from app.demo_data import demo_evidence, demo_payload  # noqa: E402
+from app.desk_constants import COMPETITOR_FIELDS  # noqa: E402
 from app.desk_render import breadth_text  # noqa: E402
 from app.grounding import assemble, decide_status  # noqa: E402
-from app.store import Store  # noqa: E402
+from app.store import open_store  # noqa: E402
 from app.types import AgentResult, Brief  # noqa: E402
 
 AGENTS = (
@@ -49,8 +50,8 @@ def run_demo(brief: Brief) -> dict:
     }
 
 
-def load_run(db_path: str, run_id: str) -> dict:
-    snap = Store(db_path).snapshot(run_id)
+def load_run(db_path: str, run_id: str, *, database_url: str = "") -> dict:
+    snap = open_store(db_path=db_path, database_url=database_url).snapshot(run_id)
     if snap is None:
         raise SystemExit(f"Run not found: {run_id}")
     return snap
@@ -83,11 +84,11 @@ def summarize(payload: dict) -> str:
     if competitors:
         for idx, row in enumerate(competitors, start=1):
             name = row.get("name") or "(unnamed)"
-            positioning = " ".join(str(row.get("positioning") or "").split())
-            if positioning:
-                lines.append(f"competitor {idx}: {name} — {positioning}")
-            else:
-                lines.append(f"competitor {idx}: {name}")
+            lines.append(f"competitor {idx}.name: {name}")
+            for key, _label in COMPETITOR_FIELDS:
+                value = " ".join(str(row.get(key) or "").split())
+                if value:
+                    lines.append(f"competitor {idx}.{key}: {value}")
     else:
         lines.append("competitors: (none)")
     for idx, row in enumerate(report.get("opportunities") or [], start=1):
@@ -140,10 +141,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    db_path = args.db or Settings.from_env().db_path
+    settings = Settings.from_env()
+    db_path = args.db or settings.db_path
 
     if args.run_id:
-        payload = load_run(db_path, args.run_id)
+        payload = load_run(db_path, args.run_id, database_url=settings.database_url)
     else:
         if args.execution == "live":
             raise SystemExit(

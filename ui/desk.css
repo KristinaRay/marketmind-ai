@@ -18,6 +18,25 @@ footer,
 
 .stApp {
   color: #f4efe6;
+  background-color: #14120f;
+  background-image: radial-gradient(
+    900px 280px at 0% 0%,
+    rgba(224, 160, 74, 0.08),
+    transparent 55%
+  );
+}
+
+/* Streamlit dims stale widgets during fragment reruns (~60% opacity). Keep the desk bright. */
+[data-testid="stElementContainer"][data-stale="true"],
+[data-testid="stVerticalBlock"][data-stale="true"],
+[data-testid="stHorizontalBlock"][data-stale="true"] {
+  opacity: 1 !important;
+  filter: none !important;
+}
+
+[data-testid="stAppViewContainer"] [data-testid="stPendingSkeleton"],
+[data-testid="stAppViewContainer"] [data-testid="stLoadingBlockSkeleton"] {
+  display: none !important;
 }
 
 .top {
@@ -135,4 +154,27 @@ footer,
 
 .banner-slot:empty {
   display: none;
+}
+
+/* Keep run-history clickable while the desk fragment polls (Streamlit marks siblings stale). */
+.st-key-run_history [data-testid="stElementContainer"],
+.st-key-run_history [data-testid="stButton"] > button {
+  pointer-events: auto !important;
+}
+
+/* Desk column: banner, roster, feed, and panels share the same width. */
+.st-key-desk {
+  width: 100%;
+  max-width: 100%;
+}
+
+.st-key-desk [data-testid="stVerticalBlock"] {
+  width: 100%;
+  max-width: 100%;
+  gap: 12px;
+}
+
+.st-key-desk [data-testid="stHtml"] {
+  width: 100%;
+  max-width: 100%;
 }

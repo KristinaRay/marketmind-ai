@@ -1,4 +1,19 @@
 services:
+  db:
+    image: postgres:16-alpine
+    profiles: [postgres]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-marketmind}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-marketmind}
+      POSTGRES_DB: ${POSTGRES_DB:-marketmind}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-marketmind} -d ${POSTGRES_DB:-marketmind}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   api:
     build: .
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
@@ -10,6 +25,10 @@ services:
       - market_data:/app/data
     ports:
       - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
 
   ui:
     build: .
@@ -29,3 +48,4 @@ services:
 
 volumes:
   market_data:
+  pg_data:

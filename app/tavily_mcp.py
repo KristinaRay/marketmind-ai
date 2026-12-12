@@ -5,10 +5,10 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from app.config import DEFAULT_TAVILY_MCP_URL
 from app.metrics import record_tavily
 from app.tools import CAP_REACHED, MAX_MAP_URLS, MAX_RESULTS, EvidenceBus, safe_url
 
-DEFAULT_TAVILY_MCP_URL = "https://mcp.tavily.com/mcp/"
 REMOTE_SERVER_NAME = "tavily"
 REMOTE_SEARCH_TOOL = f"mcp__{REMOTE_SERVER_NAME}__tavily_search"
 REMOTE_EXTRACT_TOOL = f"mcp__{REMOTE_SERVER_NAME}__tavily_extract"
@@ -240,6 +240,7 @@ def build_remote_tavily_hooks(
                 return _deny("query is empty")
             if not await bus.try_search(agent):
                 return _deny("search budget reached")
+            await bus.emit_tool(agent, "tavily_search", query)
             updated = dict(tool_input)
             updated["query"] = query
             updated["max_results"] = min(
@@ -255,6 +256,7 @@ def build_remote_tavily_hooks(
                 return _deny("map only works on a URL already returned by search")
             if not await bus.try_map(agent):
                 return _deny("map budget reached")
+            await bus.emit_tool(agent, "tavily_map", target)
             updated = dict(tool_input)
             updated["url"] = target
             updated["max_depth"] = 1
@@ -273,6 +275,7 @@ def build_remote_tavily_hooks(
                 return _deny("extract only works on a URL already returned by search or map")
             if not await bus.try_extract(agent):
                 return _deny("extract budget reached")
+            await bus.emit_tool(agent, "tavily_extract", target)
             updated = dict(tool_input)
             updated.pop("url", None)
             updated["urls"] = [target]
@@ -299,7 +302,7 @@ def build_remote_tavily_hooks(
                 if item is CAP_REACHED:
                     lines.append("evidence cap reached")
                     break
-                if item is None:
+                if not isinstance(item, dict):
                     continue
                 lines.append(f"{item['id']} | {item['title']} | {item['url']} | {item['snippet']}")
             summary = "\n".join(lines) or "no results"
@@ -337,7 +340,7 @@ def build_remote_tavily_hooks(
                 item = await bus.enrich_or_add(target, text, kind, agent)
                 if item is CAP_REACHED:
                     summary = "evidence cap reached"
-                elif item is None:
+                elif not isinstance(item, dict):
                     summary = "no page text"
                 else:
                     summary = f"{item['id']} | {item['snippet']}"

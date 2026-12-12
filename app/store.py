@@ -9,7 +9,7 @@ from typing import Any
 
 
 def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 SCHEMA = """
@@ -55,7 +55,7 @@ create table if not exists evidence (
 TERMINAL = {"complete", "partial", "failed"}
 
 
-class Store:
+class SqliteStore:
     def __init__(self, path: str) -> None:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(path, check_same_thread=False)
@@ -170,6 +170,28 @@ class Store:
             self._conn.commit()
         return True
 
+    def list_runs(self, *, limit: int = 40) -> list[dict[str, Any]]:
+        bound = max(1, min(int(limit), 100))
+        with self._lock:
+            rows = self._conn.execute(
+                """select id, created_at, status, mode, execution, market, industry, idea
+                   from runs order by created_at desc, rowid desc limit ?""",
+                (bound,),
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "created_at": row["created_at"],
+                "status": row["status"],
+                "mode": row["mode"],
+                "execution": row["execution"],
+                "market": row["market"],
+                "industry": row["industry"],
+                "idea": row["idea"],
+            }
+            for row in rows
+        ]
+
     def snapshot(self, run_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute("select * from runs where id = ?", (run_id,)).fetchone()
@@ -197,3 +219,15 @@ class Store:
                 "langsmith": row["langsmith"],
             },
         }
+
+
+Store = SqliteStore
+
+
+def open_store(*, db_path: str, database_url: str = ""):
+    url = (database_url or "").strip()
+    if url:
+        from app.store_postgres import PostgresStore
+
+        return PostgresStore(url)
+    return SqliteStore(db_path)

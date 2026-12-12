@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MarketMind</title>
-  <link rel="stylesheet" href="/static/styles.css?v=links">
+  <link rel="stylesheet" href="/static/styles.css?v=feed-align">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect fill='%23e0a04a' x='3' y='3' width='10' height='10'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -16,6 +16,7 @@
     </div>
   </header>
   <div class="layout">
+    <aside class="sidebar">
     <form id="brief" class="panel">
       <h2>Briefing</h2>
       <label for="market">Market</label>
@@ -36,18 +37,27 @@
       </select>
       <div class="actions">
         <button id="run" type="submit">Run briefing</button>
-        <button id="sample" type="button">Run sample briefing</button>
       </div>
       <p id="form-error" class="form-error" role="alert"></p>
     </form>
-    <main>
+    <section class="panel run-history" aria-label="Run history">
+      <h2>Run history</h2>
+      <p id="history-empty" class="note">No briefings yet.</p>
+      <ul id="history-list" class="history-list" hidden></ul>
+      <details id="history-more" class="history-more" hidden>
+        <summary class="history-more-summary">More</summary>
+        <ul id="history-more-list" class="history-list"></ul>
+      </details>
+    </section>
+    </aside>
+    <main class="desk-main">
       <p id="banner" class="banner" hidden></p>
       <p id="status" class="status" aria-live="polite">The team has not started. Give them a market.</p>
       <section class="roster" aria-label="Agent roster">
         <article class="agent wide" data-agent="orchestrator" data-state="idle"><span class="who">Orchestrator</span><span class="state">Idle</span></article>
-        <article class="agent" data-agent="market-research" data-state="idle"><span class="who">Market research</span><span class="state">Idle</span></article>
-        <article class="agent" data-agent="competitor-intel" data-state="idle"><span class="who">Competitor intelligence</span><span class="state">Idle</span></article>
-        <article class="agent" data-agent="customer-intel" data-state="idle"><span class="who">Customer intelligence</span><span class="state">Idle</span></article>
+        <article class="agent" data-agent="market-research" data-state="idle"><span class="who">Market research</span><span class="state state-stacked"><span class="state-primary">Idle</span><span class="state-secondary">&nbsp;</span></span></article>
+        <article class="agent" data-agent="competitor-intel" data-state="idle"><span class="who">Competitor intelligence</span><span class="state state-stacked"><span class="state-primary">Idle</span><span class="state-secondary">&nbsp;</span></span></article>
+        <article class="agent" data-agent="customer-intel" data-state="idle"><span class="who">Customer intelligence</span><span class="state state-stacked"><span class="state-primary">Idle</span><span class="state-secondary">&nbsp;</span></span></article>
         <article class="agent wide" data-agent="opportunity-analyst" data-state="idle"><span class="who">Opportunity analyst</span><span class="state">Idle</span></article>
         <article class="agent wide" data-agent="strategy-director" data-state="idle"><span class="who">Strategy director</span><span class="state">Idle</span></article>
       </section>
@@ -75,12 +85,13 @@
           <div id="strategy"><p class="empty">Waiting for the team.</p></div>
         </section>
         <section class="panel span">
-          <h2>Evidence</h2>
+          <h2>References</h2>
           <div id="evidence"><p class="empty">Waiting for the team.</p></div>
         </section>
         <section class="panel">
           <h2>Caveats</h2>
           <div id="caveats"><p class="empty">None yet.</p></div>
+          <p id="grounding-note" class="note"></p>
         </section>
         <section class="panel">
           <h2>Usage</h2>
@@ -89,6 +100,6 @@
       </div>
     </main>
   </div>
-  <script src="/static/main.js?v=opp-summary"></script>
+  <script src="/static/main.js?v=hide-empty-fields"></script>
 </body>
 </html>

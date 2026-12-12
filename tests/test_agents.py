@@ -192,7 +192,8 @@ def test_market_intelligence_skill_exists_and_stages_isolated(tmp_path):
 
     from app.orchestrator import SKILL_NAME, stage_skills
 
-    skill_md = Path(".claude/skills/market-intelligence/SKILL.md")
+    root = Path(__file__).resolve().parents[1]
+    skill_md = root / ".claude" / "skills" / "market-intelligence" / "SKILL.md"
     assert skill_md.is_file()
     text = skill_md.read_text(encoding="utf-8")
     assert f"name: {SKILL_NAME}" in text

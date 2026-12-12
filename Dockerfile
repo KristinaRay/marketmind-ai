@@ -14,8 +14,8 @@ COPY app ./app
 COPY ui ./ui
 COPY static ./static
 
-RUN pip install --no-cache-dir -e ".[ui]"
+COPY .claude ./.claude
 
-COPY specs ./specs
+RUN pip install --no-cache-dir -e ".[ui,postgres]"
 
 EXPOSE 8000 8501

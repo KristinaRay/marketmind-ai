@@ -9,6 +9,7 @@ from app.nebius import (
     NebiusResearchRunner,
     SplitRunner,
     chat_url,
+    verify_vendor_names,
 )
 from app.tools import EvidenceBus
 from app.types import AgentResult, Brief, Usage
@@ -350,3 +351,32 @@ async def test_nebius_runner_supports_tavily_map_tool():
     assert result.ok
     assert searcher.mapped == ["https://demo.marketmind.test/a"]
     assert "https://demo.marketmind.test/pricing" in bodies[2]["messages"][-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_verify_vendor_names_drops_article_title_fragments():
+    def handler(request):
+        body = json.loads(request.content.decode())
+        asked = body["messages"][1]["content"]
+        assert "Complete List" in asked
+        assert "Crusoe" in asked
+        return httpx.Response(
+            200,
+            json=_completion(
+                {"role": "assistant", "content": json.dumps({"vendors": ["Crusoe", "CoreWeave"]})}
+            ),
+        )
+
+    client = NebiusClient(
+        "nebius-test",
+        "https://api.tokenfactory.nebius.com/v1/",
+        transport=httpx.MockTransport(handler),
+    )
+    confirmed, usage = await verify_vendor_names(
+        client,
+        "Qwen/Qwen3-30B-A3B-Instruct-2507",
+        [("Nebius Competitors: Complete List & Market Landscape", "### Crusoe ### CoreWeave")],
+        ["Complete List", "Market Landscape", "Crusoe", "CoreWeave"],
+    )
+    assert confirmed == ["Crusoe", "CoreWeave"]
+    assert usage.input_tokens == 10
